@@ -48,7 +48,12 @@ class ChatTestClient extends BaseClient {
     public async startStopProgram(slot: number, stop = false) {
         this.requests.push({ slot, stop });
         if (!stop) {
-            this.onStart?.();
+            if (this.onStart) {
+                this.onStart();
+            }
+            else if (this.acknowledged) {
+                this.onProgramRunningChanged.fire(true);
+            }
         }
         return this.acknowledged;
     }

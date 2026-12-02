@@ -385,6 +385,7 @@ export function activate(context: vscode.ExtensionContext) {
                             }
                         },
                         operation,
+                        300000,
                     );
                     getLogger().info(
                         `Upload All: finished ${programs.length} programs from ${folderName}.\r\n`,

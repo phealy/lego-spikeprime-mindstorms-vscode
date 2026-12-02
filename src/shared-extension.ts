@@ -26,6 +26,9 @@ const hubPopups = new Set<() => void>();
 const LEGO_PROGRAM_HEADER_CONTEXT = "lego-spikeprime-mindstorms-vscode.hasLegoProgramHeader";
 
 export function configureRawMessageLogging(context: vscode.ExtensionContext): void {
+    const diagnostics = vscode.window.createOutputChannel("LEGO Hub Diagnostics", { log: true });
+    context.subscriptions.push(diagnostics);
+    logger.configureDebugLog(diagnostics);
     const enabled = vscode.workspace.getConfiguration(
         "legoSpikePrimeMindstorms",
     ).get<boolean>("logRawMessagesToFile", false);
@@ -391,7 +394,7 @@ export async function clearProgramSlot(slotId: number, operation?: HubOperation)
         ? operation.wait(() => operation.client.clearSlot(slotId))
         : getConnectedClient().clearSlot(slotId));
     if (!success) {
-        throw new Error(`Failed to clear program slot ${slotId}.`);
+        logger.debug(formatProgramLog(slotId, "clear request not acknowledged; the slot may already be empty. Continuing upload."));
     }
 }
 
@@ -436,9 +439,10 @@ export async function withUploadProgress(
     options: vscode.ProgressOptions,
     upload: (progress: vscode.Progress<{ message?: string, increment?: number }>, operation: HubOperation) => Promise<void>,
     operation?: HubOperation,
+    timeoutMs = 30000,
 ): Promise<void> {
     if (!operation) {
-        return withHubOperation(active => withUploadProgress(options, upload, active));
+        return withHubOperation(active => withUploadProgress(options, upload, active, timeoutMs));
     }
     operation.check();
     if (uploadOperation && !uploadOperation.token.isCancellationRequested) {
@@ -446,7 +450,11 @@ export async function withUploadProgress(
     }
     uploadOperation = operation;
     try {
-        await withHubProgress(options, progress => upload(progress, operation), operation);
+        await operation.withTimeout(
+            () => withHubProgress(options, progress => upload(progress, operation), operation),
+            `Upload timed out after ${timeoutMs / 1000} seconds before completing upload or confirming program execution on the hub.`,
+            timeoutMs,
+        );
     }
     finally {
         if (uploadOperation === operation) {
@@ -507,11 +515,23 @@ export async function startProgramInSlot(slotId: number, showProgress = true, op
         logger.clear();
     }
     logger.info(formatProgramLog(slotId, "starting program.\r\n"));
-    const startProgram = () => operation.wait(() => operation.client.startStopProgram(slotId));
+    let started: vscode.Disposable | undefined;
+    // Subscribe before the request so an immediately terminating program cannot be missed.
+    const execution = new Promise<void>(resolve => {
+        started = operation.client.onProgramRunningChanged.event(() => resolve());
+    });
+    const startProgram = () => operation.withTimeout(async () => {
+        currentStartedProgramSlotId = slotId;
+        const success = await operation.wait(() => operation.client.startStopProgram(slotId));
+        if (!success) {
+            throw new Error("Starting program not acknowledged from hub!");
+        }
+        await operation.wait(() => execution);
+    }, `Program in slot ${slotId} did not start executing on the hub within 30 seconds.`);
     showCurrentProgramProgress = showProgress;
     try {
-        const success = showProgress
-            ? await withHubProgress(
+        await (showProgress
+            ? withHubProgress(
                 {
                     location: vscode.ProgressLocation.Notification,
                     title: `Starting Program in Slot #${slotId}...`,
@@ -519,18 +539,20 @@ export async function startProgramInSlot(slotId: number, showProgress = true, op
                 startProgram,
                 operation,
             )
-            : await startProgram();
-
-        if (!success) {
-            throw new Error("Starting program not acknowledged from hub!");
-        }
+            : startProgram());
         currentStartedProgramSlotId = slotId;
         return runId;
     }
     catch (error) {
         programRuns.fail(runId, error);
+        currentStartedProgramResolve?.();
+        currentStartedProgramResolve = undefined;
+        currentStartedProgramSlotId = undefined;
         showCurrentProgramProgress = true;
         throw error;
+    }
+    finally {
+        started?.dispose();
     }
 }
 

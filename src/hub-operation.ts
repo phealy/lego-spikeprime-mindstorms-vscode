@@ -12,6 +12,7 @@ export class HubOperation implements vscode.Disposable {
     private readonly cancellation = new vscode.CancellationTokenSource();
     private readonly closed: vscode.Disposable;
     private readonly externalCancellation: vscode.Disposable | undefined;
+    private failure: Error | undefined;
 
     public get token(): vscode.CancellationToken {
         return this.cancellation.token;
@@ -27,10 +28,7 @@ export class HubOperation implements vscode.Disposable {
 
     public check(): void {
         if (this.token.isCancellationRequested) {
-            if (this.externalToken?.isCancellationRequested) {
-                throw new vscode.CancellationError();
-            }
-            throw new HubDisconnectedError();
+            throw this.cancellationError();
         }
     }
 
@@ -40,9 +38,7 @@ export class HubOperation implements vscode.Disposable {
         try {
             const cancelled = new Promise<never>((resolve, reject) => {
                 subscription = this.token.onCancellationRequested(() => reject(
-                    this.externalToken?.isCancellationRequested
-                        ? new vscode.CancellationError()
-                        : new HubDisconnectedError(),
+                    this.cancellationError(),
                 ));
             });
             const result = await Promise.race([task(), cancelled]);
@@ -52,6 +48,26 @@ export class HubOperation implements vscode.Disposable {
         finally {
             subscription?.dispose();
         }
+    }
+
+    public async withTimeout<T>(task: () => PromiseLike<T>, message: string, timeoutMs = 30000): Promise<T> {
+        this.check();
+        const timeout = setTimeout(() => {
+            this.failure = new Error(message);
+            this.cancellation.cancel();
+        }, timeoutMs);
+        try {
+            return await this.wait(task);
+        }
+        finally {
+            clearTimeout(timeout);
+        }
+    }
+
+    private cancellationError(): Error {
+        return this.failure ?? (this.externalToken?.isCancellationRequested
+            ? new vscode.CancellationError()
+            : new HubDisconnectedError());
     }
 
     public dispose(): void {

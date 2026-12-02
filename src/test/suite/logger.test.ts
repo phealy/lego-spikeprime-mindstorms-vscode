@@ -6,6 +6,25 @@ import * as vscode from "vscode";
 import { Logger } from "../../logger";
 
 suite("Logger Test Suite", () => {
+    test("Routes debug diagnostics only to the debug channel, not terminal or Copilot logs", () => {
+        const emitter = new vscode.EventEmitter<string>();
+        const logger = new Logger(emitter);
+        const terminal: string[] = [];
+        const diagnostics: string[] = [];
+        const subscription = emitter.event(text => terminal.push(text));
+        try {
+            logger.configureDebugLog({ debug: text => diagnostics.push(text) });
+            logger.debug("slot may already be empty");
+            assert.deepStrictEqual(diagnostics, ["slot may already be empty"]);
+            assert.deepStrictEqual(terminal, []);
+            assert.deepStrictEqual(logger.readOutput(), { text: "", truncated: false });
+        }
+        finally {
+            subscription.dispose();
+            emitter.dispose();
+        }
+    });
+
     test("Retains plain timestamped output while preserving colored terminal writes", () => {
         const emitter = new vscode.EventEmitter<string>();
         const logger = new Logger(emitter, () => new Date("2026-09-07T12:34:56.789Z"));

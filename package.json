@@ -3,7 +3,7 @@
   "displayName": "LEGO SPIKE Prime / MINDSTORMS Robot Inventor Extension",
   "description": "Helps you connect Lego's SPIKE Prime/MINDSTORMS Robot Inventor",
   "publisher": "PeterStaev",
-  "version": "3.1.4-phealy.19",
+  "version": "3.1.4-phealy.21",
   "engines": {
     "vscode": "^1.95.0"
   },

@@ -125,6 +125,10 @@ For protocol debugging and test capture, enable `legoSpikePrimeMindstorms.logRaw
 The extension supports compiling Python files to binary (MPY) before uploading. This is controlled by a setting:
 ![compile-option](images/compile-option.png)
 
+Compilation happens on the computer before any files are uploaded. Compiler initialization failures (including WebAssembly out-of-memory errors) fail the upload rather than leaving it waiting indefinitely. If memory is exhausted, reload the VS Code window to release existing compiler instances; disabling `legoSpikePrimeMindstorms.compileBeforeUpload` also allows uploading Python source without the compiler.
+
+Single-program upload commands have a 30-second deadline covering compilation, file transfer, and autostart when requested. Upload All has a 300-second deadline for the entire batch. Standalone start commands also have a 30-second deadline and wait for the hub to report execution (or immediate termination), not just acknowledge the request. These deadlines do not limit how long a successfully started program may run; chat completion waits use their separate `timeoutSeconds` setting.
+
 ### HubOS3 IntelliSense
 
 The extension installs Pylance and configures its bundled HubOS3 type stubs for Python autocomplete, signatures, hover information, and import checking. No Python package or virtual environment is required. Set `legoSpikePrimeMindstorms.enableHubOS3Stubs` to `false` to disable this integration.
@@ -151,7 +155,7 @@ Use `include:` to copy files from the program's directory or one of its parent d
 # LEGO include:gadget.py,helpers.py slot:5 autostart
 ```
 
-The target slot is cleared before each upload, so files from an earlier upload are removed. Explicitly included and automatically discovered files are uploaded separately and are not combined into `program.py`.
+The extension attempts to clear the target slot before each upload to remove files from earlier uploads. HubOS may reject clearing an already-empty slot; a non-acknowledged clear is logged at Debug level and uploading continues. A rejected clear does not confirm that old files were removed. Transport errors, timeouts and rejected file uploads still fail the upload. To see clear diagnostics, open **Output: LEGO Hub Diagnostics** and set its log level to **Debug** using **Developer: Set Log Level**. These debug messages do not appear in the LEGO Hub terminal or Copilot log snapshots. Explicitly included and automatically discovered files are uploaded separately and are not combined into `program.py`.
 
 Without `autostart`, **Upload Program** uploads the file to the declared slot but does not run it. The header must begin at the first character of the first line and uses uppercase `LEGO`.
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix compiler WebAssembly memory retention across uploads and propagate asynchronous compiler failures instead of leaving upload progress spinning.
+- Time out uploads (including compilation and requested autostart) and program starts after 30 seconds, waiting for a hub execution notification rather than just a start acknowledgement.
+- Extend the Upload All deadline to 300 seconds for the entire batch; retain 30-second deadlines for single-program uploads and starts.
+
+- Continue uploading after a non-acknowledged slot clear (the slot may already be empty), logging it only at Debug level in LEGO Hub Diagnostics; keep transport and upload errors fatal.
+
 - Default chat starts and run-enabled uploads to event-driven completion waits; support opting out with `waitForCompletion: false` and waiting later with `#legoWait`.
 - Add Copilot Chat tools for program upload/start/stop, recent logs, fresh telemetry, Bluetooth/USB discovery and connection, and hub disconnection (requires VS Code 1.95+).
 - Clear the LEGO Hub terminal before execution by default, configurable with `clearTerminalOnExecution`.

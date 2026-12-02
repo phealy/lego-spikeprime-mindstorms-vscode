@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 
 export class Logger {
+    private debugLog: Pick<vscode.LogOutputChannel, "debug"> | undefined;
     private rawLogUri: vscode.Uri | undefined;
     private rawLogContents = "";
     private rawLogFlush: ReturnType<typeof setTimeout> | undefined;
@@ -37,6 +38,14 @@ export class Logger {
 
     public info(text: string) {
         this.write(text, "\u001b[36m", "\u001b[0m");
+    }
+
+    public configureDebugLog(channel: Pick<vscode.LogOutputChannel, "debug">) {
+        this.debugLog = channel;
+    }
+
+    public debug(text: string) {
+        this.debugLog?.debug(text);
     }
 
     public error(text: string) {
