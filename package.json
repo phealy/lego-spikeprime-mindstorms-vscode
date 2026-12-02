@@ -3,7 +3,7 @@
   "displayName": "LEGO SPIKE Prime / MINDSTORMS Robot Inventor Extension",
   "description": "Helps you connect Lego's SPIKE Prime/MINDSTORMS Robot Inventor",
   "publisher": "PeterStaev",
-  "version": "3.1.4-phealy.21",
+  "version": "3.1.4-phealy.27",
   "engines": {
     "vscode": "^1.95.0"
   },
@@ -284,7 +284,7 @@
         "properties": {
           "legoSpikePrimeMindstorms.compileBeforeUpload": {
             "type": "boolean",
-            "default": false,
+            "default": true,
             "description": "Compile PY files to MPY before uploading to the LEGO brick."
           },
           "legoSpikePrimeMindstorms.clearTerminalOnExecution": {
@@ -340,6 +340,12 @@
       {
         "command": "lego-spikeprime-mindstorms-vscode.disconnectFromHub",
         "title": "LEGO Hub: Disconnect from Hub"
+      },
+      {
+        "command": "lego-spikeprime-mindstorms-vscode.clearAllPrograms",
+        "title": "LEGO Hub: Clear All Programs",
+        "icon": "$(trash)",
+        "enablement": "lego-spikeprime-mindstorms-vscode.isConnectedIn"
       },
       {
         "command": "lego-spikeprime-mindstorms-vscode.setHubName",
@@ -416,6 +422,11 @@
       ],
       "editor/title": [
         {
+          "command": "lego-spikeprime-mindstorms-vscode.clearAllPrograms",
+          "group": "lego@1",
+          "when": "editorLangId == python && lego-spikeprime-mindstorms-vscode.isConnectedIn"
+        },
+        {
           "command": "lego-spikeprime-mindstorms-vscode.startProgram",
           "group": "navigation@1",
           "when": "editorLangId == python && lego-spikeprime-mindstorms-vscode.isConnectedIn"
@@ -469,7 +480,7 @@
           "type": "webview",
           "id": "legoLiveView",
           "name": "Live Data",
-          "icon": "$(eye)"
+          "icon": "images/icon.png"
         }
       ]
     }
@@ -513,7 +524,7 @@
     "@types/web-bluetooth": "^0.0.21",
     "@typescript-eslint/eslint-plugin": "^8.67.0",
     "@typescript-eslint/parser": "^8.67.0",
-    "@vscode/test-electron": "^2.5.2",
+    "@vscode/test-electron": "^3.1.0",
     "@vscode/test-web": "^0.0.81",
     "copy-webpack-plugin": "^14.0.0",
     "eslint": "^10.8.1",

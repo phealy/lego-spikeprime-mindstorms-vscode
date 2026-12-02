@@ -151,6 +151,54 @@ export function registerSharedCommands(context: vscode.ExtensionContext): void {
         }
     });
 
+    const clearAllProgramsCommand = vscode.commands.registerCommand(Command.ClearAllPrograms, async () => {
+        if (!client?.isConnectedIn) {
+            vscode.window.showErrorMessage("LEGO Hub not connected! Please connect first!");
+            return;
+        }
+
+        try {
+            await withHubOperation(async operation => {
+                const confirmed = await operation.wait(() => vscode.window.showWarningMessage(
+                    "Clear all programs from all 20 LEGO Hub slots? This cannot be undone.",
+                    { modal: true },
+                    "Clear All Programs",
+                ));
+                if (confirmed !== "Clear All Programs") {
+                    return;
+                }
+
+                let failures = 0;
+                await withUploadProgress(
+                    {
+                        location: vscode.ProgressLocation.Notification,
+                        title: "Clearing all LEGO programs...",
+                    },
+                    async progress => {
+                        failures = await clearAllProgramSlots(operation, progress);
+                    },
+                    operation,
+                    300000,
+                );
+                if (failures) {
+                    vscode.window.showWarningMessage(
+                        `Clear All finished with ${failures} slot errors. See the LEGO Hub terminal for details.`,
+                    );
+                }
+                else {
+                    vscode.window.showInformationMessage("Clear requests completed for all 20 LEGO Hub slots. Non-acknowledged clears were ignored.");
+                }
+            });
+        }
+        catch (error) {
+            if (error instanceof HubDisconnectedError) {
+                return;
+            }
+            logger.error(`Clear All Programs Failed! ${error instanceof Error ? error.message : String(error)}\r\n`);
+            vscode.window.showErrorMessage(`Clear All Programs Failed! ${error instanceof Error ? error.message : String(error)}`);
+        }
+    });
+
     const setHubNameCommand = vscode.commands.registerCommand(Command.SetHubName, async () => {
         if (!client?.isConnectedIn) {
             vscode.window.showErrorMessage("LEGO Hub not connected! Please connect first!");
@@ -282,6 +330,7 @@ export function registerSharedCommands(context: vscode.ExtensionContext): void {
         activeEditorListener,
         documentListener,
         disconnectFromHubCommand,
+        clearAllProgramsCommand,
         setHubNameCommand,
         startProgramCommand,
         terminateProgramCommand,
@@ -365,6 +414,8 @@ export async function onHubConnected() {
 }
 
 export async function onDeactivate() {
+    terminal?.dispose();
+    terminal = null;
     if (client?.isConnectedIn) {
         await client.disconnect();
     }
@@ -405,6 +456,34 @@ function getConnectedClient(): BaseClient {
     return client;
 }
 
+export async function clearAllProgramSlots(
+    operation?: HubOperation,
+    progress?: vscode.Progress<{ message?: string, increment?: number }>,
+): Promise<number> {
+    if (!operation) {
+        return withHubOperation(active => clearAllProgramSlots(active, progress));
+    }
+
+    let failures = 0;
+    for (let slotId = 0; slotId < 20; slotId++) {
+        operation.check();
+        progress?.report({ message: `Slot ${slotId}` });
+        try {
+            await clearProgramSlot(slotId, operation);
+        }
+        catch (error) {
+            operation.check();
+            if (error instanceof HubDisconnectedError) {
+                throw error;
+            }
+            failures++;
+            logger.error(`${formatProgramLog(slotId, `clear failed: ${error instanceof Error ? error.message : String(error)}. Continuing Clear All.`)}\r\n`);
+        }
+        progress?.report({ increment: 5 });
+    }
+    return failures;
+}
+
 export function registerHubPopup(close: () => void): vscode.Disposable {
     hubPopups.add(close);
     return new vscode.Disposable(() => hubPopups.delete(close));
@@ -442,24 +521,55 @@ export async function withUploadProgress(
     timeoutMs = 30000,
 ): Promise<void> {
     if (!operation) {
-        return withHubOperation(active => withUploadProgress(options, upload, active, timeoutMs));
+        const active = new HubOperation(getConnectedClient());
+        try {
+            await withUploadProgress(options, upload, active, timeoutMs);
+        }
+        finally {
+            active.dispose();
+        }
+        return;
     }
     operation.check();
-    if (uploadOperation && !uploadOperation.token.isCancellationRequested) {
+    if (uploadOperation) {
         throw new Error("An upload is already in progress. Wait for it to finish before uploading again.");
     }
     uploadOperation = operation;
+    let failure: { error: unknown } | undefined;
     try {
         await operation.withTimeout(
-            () => withHubProgress(options, progress => upload(progress, operation), operation),
+            async () => {
+                await operation.wait(() => operation.client.pauseDeviceNotifications());
+                await withHubProgress(options, progress => upload(progress, operation), operation);
+            },
             `Upload timed out after ${timeoutMs / 1000} seconds before completing upload or confirming program execution on the hub.`,
             timeoutMs,
         );
     }
+    catch (error) {
+        failure = { error };
+    }
     finally {
-        if (uploadOperation === operation) {
-            uploadOperation = undefined;
+        try {
+            if (client === operation.client && operation.client.isConnectedIn) {
+                await withHubOperation(recovery => recovery.withTimeout(
+                    () => recovery.client.resumeDeviceNotifications(),
+                    "Timed out restoring telemetry after upload.",
+                ), operation.client);
+            }
         }
+        catch (error) {
+            logger.error(`Unable to restore telemetry after upload: ${error}\r\n`);
+            failure ??= { error };
+        }
+        finally {
+            if (uploadOperation === operation) {
+                uploadOperation = undefined;
+            }
+        }
+    }
+    if (failure) {
+        throw failure.error;
     }
 }
 

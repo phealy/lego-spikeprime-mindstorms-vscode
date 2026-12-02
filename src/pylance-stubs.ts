@@ -13,6 +13,8 @@ const PREVIOUS_STUB_PATH_KEY = "hubOS3Stubs.previousStubPath";
 const STUB_PATH_SETTING = "stubPath";
 const STUBS_DIRECTORY = "python-stubs";
 
+type StubContext = Pick<vscode.ExtensionContext, "extensionUri" | "workspaceState">;
+
 function normalizePath(value: string): string {
     return path.normalize(value).replace(/\\/g, "/").toLowerCase();
 }
@@ -97,7 +99,7 @@ export function mergeHubOS3StubPathSetting(
 }
 
 export async function configureHubOS3Stubs(
-    context: vscode.ExtensionContext,
+    context: StubContext,
 ): Promise<void> {
     if (context.extensionUri.scheme !== "file" || !vscode.workspace.workspaceFolders?.length) {
         return;
@@ -177,14 +179,18 @@ export async function configureHubOS3Stubs(
     }
 }
 
-function updateHubOS3Stubs(context: vscode.ExtensionContext): void {
+function updateHubOS3Stubs(context: StubContext): void {
     void configureHubOS3Stubs(context).catch((error) => {
         console.error("Unable to configure bundled HubOS3 stubs", error);
+        vscode.window.showErrorMessage(`Unable to configure LEGO HubOS3 IntelliSense: ${error instanceof Error ? error.message : String(error)}`);
     });
 }
 
-export function registerHubOS3Stubs(context: vscode.ExtensionContext): void {
+export function registerHubOS3Stubs(context: StubContext & Pick<vscode.ExtensionContext, "subscriptions">): void {
     updateHubOS3Stubs(context);
+    context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => {
+        updateHubOS3Stubs(context);
+    }));
     context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration(ENABLE_SETTING)) {
             updateHubOS3Stubs(context);

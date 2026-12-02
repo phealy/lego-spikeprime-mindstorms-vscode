@@ -3,11 +3,16 @@ import { mock } from "node:test";
 import * as vscode from "vscode";
 
 import { BaseClient } from "../../clients/base-client";
+import { HubOperation } from "../../hub-operation";
+import { DeviceNotificationResponseMessage } from "../../messages/device-notification-response";
 import {
+    clearAllProgramSlots,
     clearProgramSlot,
     getClient,
     getLogger,
     initClient,
+    onDeactivate,
+    onHubConnected,
     programRuns,
     registerHubPopup,
     startProgramInSlot,
@@ -21,9 +26,14 @@ class UploadTestClient extends BaseClient {
     public connected = true;
     public clearAcknowledged = true;
     public clearError: Error | undefined;
+    public clearedSlots: number[] = [];
+    public clearSlotErrors = new Map<number, Error>();
     public startCount = 0;
     public chunks: Uint8Array[] = [];
     public chunkError: Error | undefined;
+    public telemetryCalls: string[] = [];
+    public pauseError: Error | undefined;
+    public resumeError: Error | undefined;
     public startProgram: () => Promise<boolean> = async () => {
         this.onProgramRunningChanged.fire(true);
         return true;
@@ -54,9 +64,15 @@ class UploadTestClient extends BaseClient {
         this.onDisconnect();
     }
 
-    public async clearSlot() {
-        if (this.clearError) {
-            throw this.clearError;
+    public async loadHubName() {
+        return "Test Hub";
+    }
+
+    public async clearSlot(slotId: number) {
+        this.clearedSlots.push(slotId);
+        const error = this.clearSlotErrors.get(slotId) ?? this.clearError;
+        if (error) {
+            throw error;
         }
         return this.clearAcknowledged;
     }
@@ -75,6 +91,22 @@ class UploadTestClient extends BaseClient {
 
     public startStopProgram() {
         return this.startProgram();
+    }
+
+    public async stopDeviceNotifications() {
+        this.telemetryCalls.push("stop");
+        if (this.pauseError) {
+            throw this.pauseError;
+        }
+        return new DeviceNotificationResponseMessage();
+    }
+
+    public async startDeviceNotifications() {
+        this.telemetryCalls.push("start");
+        if (this.resumeError) {
+            throw this.resumeError;
+        }
+        return new DeviceNotificationResponseMessage();
     }
 
     protected async writeData() {
@@ -101,6 +133,134 @@ suite("Upload Progress Test Suite", () => {
         await client.disconnect();
     });
 
+    test("Deactivation closes the extension-owned terminal", async () => {
+        await onHubConnected();
+        const hubTerminal = vscode.window.terminals.find(item => item.name === "LEGO Hub Terminal");
+        assert.ok(hubTerminal);
+        const closed = new Promise<void>(resolve => {
+            const listener = vscode.window.onDidCloseTerminal(item => {
+                if (item === hubTerminal) {
+                    listener.dispose();
+                    resolve();
+                }
+            });
+        });
+
+        await onDeactivate();
+        await closed;
+        assert.ok(!vscode.window.terminals.includes(hubTerminal));
+    });
+
+    test("Telemetry is paused once for a batch and restored after all transfers", async () => {
+        await withUploadProgress(options, async (progress, operation) => {
+            for (const slot of [0, 1]) {
+                assert.deepStrictEqual(client.telemetryCalls, ["stop"]);
+                await uploadFileToHub(Uint8Array.from([1]), "program.py", slot, progress, undefined, operation);
+            }
+        });
+        assert.deepStrictEqual(client.telemetryCalls, ["stop", "start"]);
+        assert.strictEqual(client.startCount, 2);
+    });
+
+    test("Telemetry is restored after failed uploads without masking the upload error", async () => {
+        client.chunkError = new Error("Chunk rejected");
+        client.resumeError = new Error("Telemetry rejected");
+        await assert.rejects(withUploadProgress(options, async (progress, operation) => {
+            await uploadFileToHub(Uint8Array.from([1]), "program.py", 0, progress, undefined, operation);
+        }), error => error === client.chunkError);
+        assert.deepStrictEqual(client.telemetryCalls, ["stop", "start"]);
+        assert.match(getLogger().readOutput().text, /Unable to restore telemetry.*Telemetry rejected/);
+        client.chunkError = undefined;
+        client.resumeError = undefined;
+        await withUploadProgress(options, async () => { /* subsequent upload */ });
+    });
+
+    test("Failed telemetry pause prevents transfers and attempts restoration", async () => {
+        client.pauseError = new Error("Pause rejected");
+        await assert.rejects(withUploadProgress(options, async () => {
+            await uploadFileToHub(Uint8Array.from([1]), "program.py", 0);
+        }), error => error === client.pauseError);
+        assert.strictEqual(client.startCount, 0);
+        assert.deepStrictEqual(client.telemetryCalls, ["stop", "start"]);
+    });
+
+    test("Failed telemetry restoration fails an otherwise successful upload", async () => {
+        client.resumeError = new Error("Resume rejected");
+        await assert.rejects(withUploadProgress(options, async () => { /* upload completed */ }), /Resume rejected/);
+        client.resumeError = undefined;
+        await withUploadProgress(options, async () => { /* subsequent upload */ });
+    });
+
+    test("A new upload cannot pause telemetry while the previous upload is restoring it", async () => {
+        const cancellation = new vscode.CancellationTokenSource();
+        const operation = new HubOperation(client, cancellation.token);
+        let entered!: () => void;
+        const started = new Promise<void>(resolve => { entered = resolve; });
+        let restoring!: () => void;
+        const restorationStarted = new Promise<void>(resolve => { restoring = resolve; });
+        let finish!: () => void;
+        client.startDeviceNotifications = () => {
+            restoring();
+            return new Promise<DeviceNotificationResponseMessage>(resolve => {
+                finish = () => resolve(new DeviceNotificationResponseMessage());
+            });
+        };
+        const upload = withUploadProgress(options, async () => {
+            entered();
+            await operation.wait(() => new Promise<void>(() => { /* cancelled preparation */ }));
+        }, operation);
+        const rejected = assert.rejects(upload, error => error instanceof vscode.CancellationError);
+        try {
+            await started;
+            cancellation.cancel();
+            await restorationStarted;
+            await assert.rejects(withUploadProgress(options, async () => { /* concurrent upload */ }), /already in progress/);
+        }
+        finally {
+            finish();
+            await rejected;
+            operation.dispose();
+            cancellation.dispose();
+        }
+    });
+
+    test("Telemetry is not restored on a disconnected client", async () => {
+        await assert.rejects(withUploadProgress(options, async () => {
+            await client.disconnect();
+        }), /disconnected/);
+        assert.deepStrictEqual(client.telemetryCalls, ["stop"]);
+    });
+
+    test("Telemetry is restored after cancellation without resuming cancelled work", async () => {
+        const cancellation = new vscode.CancellationTokenSource();
+        let entered!: () => void;
+        const started = new Promise<void>(resolve => { entered = resolve; });
+        let restored!: () => void;
+        const resumed = new Promise<void>(resolve => { restored = resolve; });
+        client.startDeviceNotifications = async () => {
+            client.telemetryCalls.push("start");
+            restored();
+            return new DeviceNotificationResponseMessage();
+        };
+        try {
+            const upload = withHubOperation(operation => withUploadProgress(options, async () => {
+                entered();
+                await operation.wait(() => new Promise<void>(() => { /* stalled preparation */ }));
+                await uploadFileToHub(Uint8Array.from([1]), "program.py", 0);
+            }, operation), client, cancellation.token);
+            await started;
+            const rejected = assert.rejects(upload, error => error instanceof vscode.CancellationError);
+            cancellation.cancel();
+            await rejected;
+            await resumed;
+            assert.strictEqual(client.startCount, 0);
+            assert.deepStrictEqual(client.telemetryCalls, ["stop", "start"]);
+        }
+        finally {
+            cancellation.dispose();
+        }
+    });
+
     test("Upload deadline includes stalled preparation, releases the lock, and prevents late transfers", async () => {
         mock.timers.enable({ apis: ["setTimeout"] });
         let resume!: () => void;
@@ -121,6 +281,7 @@ suite("Upload Progress Test Suite", () => {
         assert.strictEqual(settled, false);
         mock.timers.tick(1);
         await rejected;
+        assert.deepStrictEqual(client.telemetryCalls, ["stop", "start"]);
         resume();
         await Promise.resolve();
         assert.strictEqual(continued, false);
@@ -283,6 +444,36 @@ suite("Upload Progress Test Suite", () => {
             }), error => error === client.clearError);
             assert.strictEqual(client.startCount, 0);
         }
+    });
+
+    test("Clear All attempts all 20 slots despite empty slots and individual errors", async () => {
+        client.clearAcknowledged = false;
+        client.clearSlotErrors.set(5, new Error("Slot clear failed"));
+        const increments: number[] = [];
+        const failures = await clearAllProgramSlots(undefined, {
+            report: value => {
+                if (value.increment !== undefined) {
+                    increments.push(value.increment);
+                }
+            },
+        });
+        assert.deepStrictEqual(client.clearedSlots, Array.from({ length: 20 }, (_, slot) => slot));
+        assert.strictEqual(failures, 1);
+        assert.strictEqual(increments.reduce((total, increment) => total + increment, 0), 100);
+        assert.match(getLogger().readOutput().text, /Slot 05: clear failed: Slot clear failed.*Continuing Clear All/);
+    });
+
+    test("Clear All stops on disconnect instead of attempting remaining slots", async () => {
+        const originalClearSlot = client.clearSlot.bind(client);
+        client.clearSlot = async slotId => {
+            const result = await originalClearSlot(slotId);
+            if (slotId === 2) {
+                await client.disconnect();
+            }
+            return result;
+        };
+        await assert.rejects(clearAllProgramSlots(), /disconnected/);
+        assert.deepStrictEqual(client.clearedSlots, [0, 1, 2]);
     });
 
     test("Concurrent uploads are rejected and the lock clears on completion", async () => {

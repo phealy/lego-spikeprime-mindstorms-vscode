@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Close the extension-owned LEGO Hub terminal during deactivation to avoid duplicate tabs after reloading the window.
+- Use the LEGO icon for both the LEGO Hub container and Live Data view, including relocated views.
+- Pause telemetry during uploads and restore it afterward while connected, including failed and cancelled uploads.
+- Reuse compiled Python modules across slots within an Upload All batch when filename and source content match.
+- Add a confirmed Clear All Programs action for all 20 slots, continuing past empty slots and individual clear errors.
+- Extend per-request hub communication timeouts from 10 to 30 seconds, including upload chunk acknowledgements.
+- Enable compilation before upload by default, preserving explicit user settings.
+- Configure bundled Pylance stub paths when workspace folders change and notify users if IntelliSense setup fails.
+- Update GitHub release checkout and Node.js setup actions to Node.js 24-based releases.
+- Update the VS Code extension test runner to the latest stable release.
 - Fix compiler WebAssembly memory retention across uploads and propagate asynchronous compiler failures instead of leaving upload progress spinning.
 - Time out uploads (including compilation and requested autostart) and program starts after 30 seconds, waiting for a hub execution notification rather than just a start acknowledgement.
 - Extend the Upload All deadline to 300 seconds for the entire batch; retain 30-second deadlines for single-program uploads and starts.

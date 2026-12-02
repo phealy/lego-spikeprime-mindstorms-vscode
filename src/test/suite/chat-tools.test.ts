@@ -63,6 +63,10 @@ class ChatTestClient extends BaseClient {
         return this.requestTelemetry();
     }
 
+    public async stopDeviceNotifications() {
+        return new DeviceNotificationResponseMessage();
+    }
+
     protected async writeData() {
         throw new Error("Unexpected transport write in chat tool test.");
     }

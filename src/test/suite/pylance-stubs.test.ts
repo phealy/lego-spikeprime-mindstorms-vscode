@@ -1,11 +1,13 @@
 import * as assert from "assert";
 import * as fs from "fs";
 import * as path from "path";
+import * as vscode from "vscode";
 
 import {
     mergeHubOS3StubPath,
     mergeHubOS3StubPathSetting,
     mergeMissingModuleSourceOverride,
+    registerHubOS3Stubs,
 } from "../../pylance-stubs";
 
 suite("Pylance HubOS3 Stubs Test Suite", () => {
@@ -33,6 +35,77 @@ suite("Pylance HubOS3 Stubs Test Suite", () => {
             mergeHubOS3StubPath(["custom", currentPath], currentPath, false),
             ["custom"],
         );
+    });
+
+    test("Opening a workspace configures local stub paths without manual settings", async () => {
+        const originalGetConfiguration = vscode.workspace.getConfiguration;
+        const originalFoldersChanged = Object.getOwnPropertyDescriptor(vscode.workspace, "onDidChangeWorkspaceFolders");
+        const originalWorkspaceFolders = Object.getOwnPropertyDescriptor(vscode.workspace, "workspaceFolders");
+        assert.ok(originalFoldersChanged);
+        assert.ok(originalWorkspaceFolders);
+        const foldersChanged = new vscode.EventEmitter<vscode.WorkspaceFoldersChangeEvent>();
+        const values = new Map<string, unknown>();
+        const subscriptions: vscode.Disposable[] = [];
+        let folders: vscode.WorkspaceFolder[] | undefined;
+
+        const get = <T>(key: string, defaultValue?: T): T =>
+            (values.has(key) ? values.get(key) : defaultValue) as T;
+
+        const configuration: vscode.WorkspaceConfiguration = {
+            get,
+            has: key => values.has(key),
+            inspect: <T>(key: string) => ({ key, workspaceValue: get<T>(key) }),
+            update: async (key, value, target) => {
+                assert.strictEqual(target, vscode.ConfigurationTarget.Workspace);
+                values.set(key, value);
+            },
+        };
+        const workspaceState: vscode.Memento = {
+            get,
+            keys: () => [...values.keys()],
+            update: async (key, value) => { values.set(key, value); },
+        };
+
+        try {
+            vscode.workspace.getConfiguration = () => configuration;
+            Object.defineProperty(vscode.workspace, "onDidChangeWorkspaceFolders", {
+                configurable: true,
+                value: foldersChanged.event,
+            });
+            Object.defineProperty(vscode.workspace, "workspaceFolders", {
+                configurable: true,
+                get: () => folders,
+            });
+            registerHubOS3Stubs({
+                extensionUri: vscode.Uri.file(path.dirname(stubsPath)),
+                workspaceState,
+                subscriptions,
+            });
+            assert.strictEqual(values.size, 0);
+
+            const folder: vscode.WorkspaceFolder = {
+                uri: vscode.Uri.file(path.dirname(stubsPath)),
+                name: "stub-test",
+                index: 0,
+            };
+            folders = [folder];
+            foldersChanged.fire({ added: [folder], removed: [] });
+            await new Promise<void>(resolve => setTimeout(resolve, 0));
+
+            const expectedStubsPath = vscode.Uri.file(stubsPath).fsPath;
+            assert.strictEqual(get<string>("stubPath"), expectedStubsPath);
+            assert.deepStrictEqual(get<string[]>("extraPaths"), [expectedStubsPath]);
+            assert.deepStrictEqual(get("diagnosticSeverityOverrides"), { reportMissingModuleSource: "none" });
+        }
+        finally {
+            for (const subscription of subscriptions) {
+                subscription.dispose();
+            }
+            foldersChanged.dispose();
+            vscode.workspace.getConfiguration = originalGetConfiguration;
+            Object.defineProperty(vscode.workspace, "onDidChangeWorkspaceFolders", originalFoldersChanged);
+            Object.defineProperty(vscode.workspace, "workspaceFolders", originalWorkspaceFolders);
+        }
     });
 
     test("Uses the bundle as stubPath and restores the previous setting", () => {

@@ -75,9 +75,10 @@ export abstract class BaseClient {
     protected _macAddress: string | undefined;
     private _isConnectionLogged = false;
     private _requestTimedOut = false;
+    private _deviceNotificationsPaused = false;
 
     protected get requestTimeoutMs() {
-        return 10000;
+        return 30000;
     }
 
     constructor(logger: Logger) {
@@ -185,6 +186,9 @@ export abstract class BaseClient {
     }
 
     public async startDeviceNotifications() {
+        if (this._deviceNotificationsPaused) {
+            throw new Error("Telemetry is paused during upload. Wait for the upload to finish.");
+        }
         const config = vscode.workspace.getConfiguration(
             "legoSpikePrimeMindstorms",
         );
@@ -218,6 +222,16 @@ export abstract class BaseClient {
         }
 
         return response;
+    }
+
+    public async pauseDeviceNotifications(): Promise<void> {
+        this._deviceNotificationsPaused = true;
+        await this.stopDeviceNotifications();
+    }
+
+    public async resumeDeviceNotifications(): Promise<void> {
+        this._deviceNotificationsPaused = false;
+        await this.startDeviceNotifications();
     }
 
     protected abstract writeData(data: Uint8Array): Promise<void> | undefined;
@@ -349,7 +363,9 @@ export abstract class BaseClient {
                 this._logger.log(resultMessage.message ?? "");
             }
             else if (resultMessage instanceof DeviceNotificationMessage) {
-                this.onDeviceNotification.fire(resultMessage);
+                if (!this._deviceNotificationsPaused) {
+                    this.onDeviceNotification.fire(resultMessage);
+                }
             }
         }
         catch (e) {
@@ -381,6 +397,7 @@ export abstract class BaseClient {
         this._hubName = undefined;
         this._macAddress = undefined;
         this._isConnectionLogged = false;
+        this._deviceNotificationsPaused = false;
         this.rejectPendingMessages(new HubDisconnectedError());
 
         this.onClosed.fire();

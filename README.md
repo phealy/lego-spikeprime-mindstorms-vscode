@@ -40,7 +40,9 @@ The default keyboard shortcuts apply only while a hub is connected and the activ
 
 These scoped shortcuts replace the normal Python debug actions only for connected LEGO program files.
 
-Only one upload can run at a time. If the hub disconnects or a request does not complete within 10 seconds, the upload fails and its progress notification closes. After a timeout, reconnect the hub before retrying.
+Only one upload can run at a time. If the hub disconnects or a request does not complete within 30 seconds, the upload fails and its progress notification closes. After a timeout, reconnect the hub before retrying.
+
+Telemetry notifications are paused for the entire upload operation, including preparation and Upload All batches, to reduce hub traffic. Live Data stays at its last reading until telemetry is restored after completion, failure, or cancellation while the hub remains connected. Fresh telemetry requests cannot enable notifications during an upload.
 
 ### Copilot Chat tools
 
@@ -122,7 +124,7 @@ For protocol debugging and test capture, enable `legoSpikePrimeMindstorms.logRaw
 
 ### Compilation
 
-The extension supports compiling Python files to binary (MPY) before uploading. This is controlled by a setting:
+The extension compiles Python files to binary (MPY) before uploading by default. Set `legoSpikePrimeMindstorms.compileBeforeUpload` to `false` to upload Python source instead. Existing explicit settings are preserved.
 ![compile-option](images/compile-option.png)
 
 Compilation happens on the computer before any files are uploaded. Compiler initialization failures (including WebAssembly out-of-memory errors) fail the upload rather than leaving it waiting indefinitely. If memory is exhausted, reload the VS Code window to release existing compiler instances; disabling `legoSpikePrimeMindstorms.compileBeforeUpload` also allows uploading Python source without the compiler.
@@ -131,9 +133,13 @@ Single-program upload commands have a 30-second deadline covering compilation, f
 
 ### HubOS3 IntelliSense
 
-The extension installs Pylance and configures its bundled HubOS3 type stubs for Python autocomplete, signatures, hover information, and import checking. No Python package or virtual environment is required. Set `legoSpikePrimeMindstorms.enableHubOS3Stubs` to `false` to disable this integration.
+The extension installs Pylance and configures its bundled HubOS3 type stubs for Python autocomplete, signatures, hover information, and import checking. This integration is enabled by default. Open a project folder in VS Code; on startup and when workspace folders change, the extension sets `python.analysis.stubPath` and adds its stub directory to `python.analysis.extraPaths` in workspace settings. Paths are generated from the extension installed on each computer, so no manual path configuration or copying paths between laptops is needed. Setup failures show an error notification. No Python package or virtual environment is required. Set `legoSpikePrimeMindstorms.enableHubOS3Stubs` to `false` to disable this integration.
 
 This feature requires the desktop extension host because Pylance cannot index extension files through a browser URI.
+
+### Clear all programs
+
+Run **LEGO Hub: Clear All Programs** from the Command Palette or a Python editor's **...** menu while connected. After confirmation, the extension sends a clear request for every slot from 0 to 19. Non-acknowledged clears (including empty slots) are skipped; individual errors are logged and do not prevent attempting later slots. A disconnect cancels the operation. This action deletes programs and included files from the hub and cannot be undone.
 
 ## Automatic upload/start of a Python file
 
@@ -160,6 +166,8 @@ The extension attempts to clear the target slot before each upload to remove fil
 Without `autostart`, **Upload Program** uploads the file to the declared slot but does not run it. The header must begin at the first character of the first line and uses uppercase `LEGO`.
 
 To upload a collection of programs, right-click a folder in the Explorer and select **LEGO: Upload All**. The extension recursively finds Python files with LEGO headers, verifies that each has a valid unique slot, and uploads every program with its included files. Batch uploads do not start programs marked `autostart`.
+
+Within each Upload All batch, Python files with the same compiler filename and source content (such as a shared `gadget.py` module) are compiled only once. Their compiled bytes are still uploaded into every slot that needs them. The compilation cache is discarded after the batch; changed source or different filenames are compiled separately.
 
 ## Credits
 

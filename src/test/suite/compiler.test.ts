@@ -3,10 +3,48 @@ import * as mpy from "@pybricks/mpy-cross-v6";
 import * as assert from "assert";
 import { execFile } from "child_process";
 import * as fs from "fs";
+import { mock } from "node:test";
+
+import { PythonCompiler } from "../../python-compiler";
 
 suite("MicroPython Compiler Test Suite", () => {
     const wasm = fs.readFileSync(require.resolve("@pybricks/mpy-cross-v6/build/mpy-cross-v6.wasm"));
     const compile = (source: string) => mpy.compile("program.py", source, [], undefined, wasm);
+
+    test("Shared modules compile once per batch but changed contents and names compile separately", async () => {
+        const tracked = mock.method(mpy, "compile");
+        try {
+            const compiler = new PythonCompiler(wasm);
+            const first = await compiler.compile("gadget.py", "print('shared')");
+            assert.strictEqual(await compiler.compile("gadget.py", "print('shared')"), first);
+            assert.strictEqual(tracked.mock.callCount(), 1);
+            const changed = await compiler.compile("gadget.py", "print('changed')");
+            assert.notDeepStrictEqual(changed.mpy, first.mpy);
+            await compiler.compile("other.py", "print('shared')");
+            assert.strictEqual(tracked.mock.callCount(), 3);
+            await new PythonCompiler(wasm).compile("gadget.py", "print('shared')");
+            assert.strictEqual(tracked.mock.callCount(), 4);
+        }
+        finally {
+            tracked.mock.restore();
+        }
+    });
+
+    test("Compilation failures are not cached and preserve diagnostics", async () => {
+        const tracked = mock.method(mpy, "compile");
+        try {
+            const compiler = new PythonCompiler(wasm);
+            const first = await compiler.compile("gadget.py", "def :");
+            const second = await compiler.compile("gadget.py", "def :");
+            assert.notStrictEqual(first.status, 0);
+            assert.deepStrictEqual(second.err, first.err);
+            assert.strictEqual(tracked.mock.callCount(), 2);
+            assert.strictEqual((await compiler.compile("gadget.py", "print('fixed')")).status, 0);
+        }
+        finally {
+            tracked.mock.restore();
+        }
+    });
 
     test("Repeated compilation produces MPY without retaining process listeners", async () => {
         const exceptions = process.listeners("uncaughtException");

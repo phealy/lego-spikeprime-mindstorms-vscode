@@ -1,4 +1,5 @@
 import * as assert from "assert";
+import { mock } from "node:test";
 import * as vscode from "vscode";
 
 import { BaseClient, HubQuickPickItem } from "../../clients/base-client";
@@ -8,7 +9,7 @@ import { MessageFrameDecoder } from "../../message-frame-decoder";
 import { InfoResponseMessage } from "../../messages/info-response-message";
 
 class TestClient extends BaseClient {
-    public timeoutMs = 10000;
+    public timeoutMs = super.requestTimeoutMs;
     public write: () => Promise<void> | undefined = () => Promise.resolve();
     public writes = 0;
 
@@ -75,6 +76,36 @@ suite("Base Client Test Suite", () => {
         return client;
     };
 
+    test("Pausing telemetry blocks fresh requests and in-flight notifications until resumed", async () => {
+        const client = makeClient();
+        let notifications = 0;
+        const subscription = client.onDeviceNotification.event(() => { notifications++; });
+        const sample = [
+            0x3c, 0x0a, 0x00,
+            0x0c, 0x02, 0x09, 0x32, 0xff, 0x03, 0x00, 0x00, 0x00, 0x00,
+        ];
+        try {
+            const pause = client.pauseDeviceNotifications();
+            client.receive([0x29, 0]);
+            await pause;
+            const writes = client.writes;
+            await assert.rejects(client.startDeviceNotifications(), /Telemetry is paused during upload/);
+            assert.strictEqual(client.writes, writes);
+            client.receive(sample);
+            assert.strictEqual(notifications, 0);
+
+            const resume = client.resumeDeviceNotifications();
+            client.receive([0x29, 0]);
+            await resume;
+            client.receive(sample);
+            assert.strictEqual(notifications, 1);
+        }
+        finally {
+            subscription.dispose();
+            await client.disconnect();
+        }
+    });
+
     test("Completes acknowledged uploads and removes pending requests", async () => {
         const client = makeClient();
         const start = client.startFileUpload("program.py", 0, 0);
@@ -84,6 +115,38 @@ suite("Base Client Test Suite", () => {
         client.receive([0x11, 0]);
         await chunk;
         assert.strictEqual(client.pendingCount, 0);
+    });
+
+    test("Default request deadline accepts a late chunk acknowledgement and disconnects at 30 seconds", async () => {
+        mock.timers.enable({ apis: ["setTimeout"] });
+        const client = new TestClient(new Logger(new vscode.EventEmitter<string>()));
+        let disconnected = false;
+        const closed = client.onClosed.event(() => { disconnected = true; });
+        try {
+            const chunk = client.transferChunk(Uint8Array.from([1]), 0);
+            mock.timers.tick(20000);
+            assert.strictEqual(disconnected, false);
+            client.receive([0x11, 0]);
+            await chunk;
+            assert.strictEqual(client.pendingCount, 0);
+
+            const stalled = assert.rejects(
+                client.transferChunk(Uint8Array.from([2]), 0),
+                /Hub request 0x10 timed out after 30 seconds/,
+            );
+            mock.timers.tick(29999);
+            assert.strictEqual(client.pendingCount, 1);
+            assert.strictEqual(disconnected, false);
+            mock.timers.tick(1);
+            await stalled;
+            assert.strictEqual(client.pendingCount, 0);
+            assert.strictEqual(disconnected, true);
+            await assert.rejects(client.clearSlot(0), /reconnect/);
+        }
+        finally {
+            closed.dispose();
+            mock.timers.reset();
+        }
     });
 
     test("Rejects missing replies at every upload stage, including autostart", async () => {

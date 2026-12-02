@@ -15,6 +15,7 @@ import { executeCustomPreprocessor } from "./custom-preprocessor";
 import { findFileInParentDirectories } from "./file-search";
 import { HubDisconnectedError, HubOperation } from "./hub-operation";
 import { registerHubOS3Stubs } from "./pylance-stubs";
+import { PythonCompiler } from "./python-compiler";
 import {
     clearProgramSlot,
     configureRawMessageLogging,
@@ -369,6 +370,7 @@ export function activate(context: vscode.ExtensionContext) {
                             title: `Uploading ${programs.length} LEGO programs...`,
                         },
                         async (progress) => {
+                            const compiler = new PythonCompiler(mpyWasm);
                             const increment = 100 / programs.length;
                             for (const program of programs) {
                                 progress.report({
@@ -380,6 +382,7 @@ export function activate(context: vscode.ExtensionContext) {
                                     program.includeFileNames,
                                     undefined,
                                     operation,
+                                    compiler,
                                 );
                                 progress.report({ increment });
                             }
@@ -611,6 +614,7 @@ async function performUploadProgram(
     includeFileNames: string[],
     progress?: vscode.Progress<{ increment: number }>,
     operation?: HubOperation,
+    compiler = new PythonCompiler(mpyWasm),
 ) {
     operation?.check();
     const config = vscode.workspace.getConfiguration();
@@ -637,7 +641,7 @@ async function performUploadProgram(
         );
         const compileBeforeUpload = config.get<boolean>(
             "legoSpikePrimeMindstorms.compileBeforeUpload",
-        ) ?? false;
+        ) ?? true;
         let assembledFilePath = isSaveFileToUploadIn
             ? path.join(
                 path.dirname(programPath),
@@ -676,12 +680,9 @@ async function performUploadProgram(
 
             let compileResult: mpy.CompileResult | undefined;
             if (compileBeforeUpload) {
-                const compile = () => mpy.compile(
+                const compile = () => compiler.compile(
                     path.basename(assembledFilePath),
                     fs.readFileSync(assembledFilePath).toString("utf-8"),
-                    [],
-                    undefined,
-                    mpyWasm,
                 );
                 compileResult = await (operation ? operation.wait(compile) : compile());
 
@@ -705,6 +706,7 @@ async function performUploadProgram(
                 compileBeforeUpload,
                 slotId,
                 operation,
+                compiler,
             );
             await clearProgramSlot(slotId, operation);
             for (const auxiliaryFile of auxiliaryFiles) {
@@ -744,6 +746,7 @@ async function prepareAuxiliaryFiles(
     compileBeforeUpload: boolean,
     slotId: number,
     operation?: HubOperation,
+    compiler = new PythonCompiler(mpyWasm),
 ): Promise<Array<{ name: string, sourceName: string, data: Uint8Array }>> {
     const logger = getLogger();
     const preparedFiles: Array<{ name: string, sourceName: string, data: Uint8Array }> = [];
@@ -755,12 +758,9 @@ async function prepareAuxiliaryFiles(
             continue;
         }
 
-        const compile = () => mpy.compile(
+        const compile = () => compiler.compile(
             file.name,
             new TextDecoder().decode(file.data),
-            [],
-            undefined,
-            mpyWasm,
         );
         const compileResult = await (operation ? operation.wait(compile) : compile());
         if (compileResult.status !== 0 || !compileResult.mpy) {

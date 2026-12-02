@@ -6,6 +6,7 @@ export const enum Command {
     ConnectToHub = "lego-spikeprime-mindstorms-vscode.connectToHub",
     DisconnectFromHub = "lego-spikeprime-mindstorms-vscode.disconnectFromHub",
     SetHubName = "lego-spikeprime-mindstorms-vscode.setHubName",
+    ClearAllPrograms = "lego-spikeprime-mindstorms-vscode.clearAllPrograms",
     UploadAllPrograms = "lego-spikeprime-mindstorms-vscode.uploadAllPrograms",
     UploadProgram = "lego-spikeprime-mindstorms-vscode.uploadProgram",
 }

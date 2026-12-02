@@ -5,6 +5,7 @@ import * as vscode from "vscode";
 import { disconnectChatClient, registerChatConnectionTools } from "../chat-connection-tools";
 import { registerChatTools } from "../chat-tools";
 import { HubDisconnectedError, HubOperation } from "../hub-operation";
+import { PythonCompiler } from "../python-compiler";
 import {
     clearProgramSlot,
     configureRawMessageLogging,
@@ -195,9 +196,10 @@ async function performUploadProgram(
     }
 
     const documentContent = document.getText();
+    const compiler = new PythonCompiler(wasmUri.toString());
     const compileBeforeUpload = config.get<boolean>(
         "legoSpikePrimeMindstorms.compileBeforeUpload",
-    ) ?? false;
+    ) ?? true;
     const includeFiles = await Promise.all(includeFileNames.map(async (name) => {
         if (name.includes("/") || name.includes("\\") || name === "." || name === "..") {
             throw new Error(`Included file must be a file name: ${name}`);
@@ -221,11 +223,9 @@ async function performUploadProgram(
 
     let compileResult: mpy.CompileResult | undefined;
     if (compileBeforeUpload) {
-        const compile = () => mpy.compile(
+        const compile = () => compiler.compile(
             document.fileName,
             documentContent,
-            [],
-            wasmUri.toString(),
         );
         compileResult = await (operation ? operation.wait(compile) : compile());
 
@@ -249,6 +249,7 @@ async function performUploadProgram(
         compileBeforeUpload,
         slotId,
         operation,
+        compiler,
     );
     await clearProgramSlot(slotId, operation);
     for (const auxiliaryFile of auxiliaryFiles) {
@@ -276,6 +277,7 @@ async function prepareAuxiliaryFiles(
     compileBeforeUpload: boolean,
     slotId: number,
     operation?: HubOperation,
+    compiler = new PythonCompiler(wasmUri.toString()),
 ): Promise<Array<{ name: string, sourceName: string, data: Uint8Array }>> {
     const logger = getLogger();
     const preparedFiles: Array<{ name: string, sourceName: string, data: Uint8Array }> = [];
@@ -287,11 +289,9 @@ async function prepareAuxiliaryFiles(
             continue;
         }
 
-        const compile = () => mpy.compile(
+        const compile = () => compiler.compile(
             file.name,
             new TextDecoder().decode(file.data),
-            [],
-            wasmUri.toString(),
         );
         const compileResult = await (operation ? operation.wait(compile) : compile());
         if (compileResult.status !== 0 || !compileResult.mpy) {
